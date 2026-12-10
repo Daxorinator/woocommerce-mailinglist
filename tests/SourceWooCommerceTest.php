@@ -241,7 +241,7 @@ class SourceWooCommerceTest extends MLP_TestCase {
 					'id'                             => 'sun-plan',
 					'subscription_period'            => 'week',
 					'subscription_period_interval'   => 1,
-					'subscription_payment_sync_date' => array( 'day' => 7 ),
+					'subscription_payment_sync_date' => 7,
 				),
 				array(
 					'id'                             => 'wed-plan',
