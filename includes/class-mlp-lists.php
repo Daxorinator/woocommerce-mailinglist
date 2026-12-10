@@ -98,6 +98,7 @@ class MLP_Lists {
 			'order_statuses'        => $order_statuses,
 			'subscription_statuses' => $sub_statuses,
 			'include_registered'    => empty( $raw['include_registered'] ) ? 0 : 1,
+			'storewide_plan'        => 'active_subscribers' === $mode ? MLP_Source_WooCommerce::storewide_plan_from( $raw ) : '',
 		);
 	}
 
