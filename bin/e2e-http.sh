@@ -44,8 +44,10 @@ contains() {
 }
 
 mkdir -p "$WORK" "$SITE"
+# Pinned: wp-cli 3.0 runs eval-file before plugins load, so the plugin's classes are missing in setup.php.
+WP_CLI_VERSION="${WP_CLI_VERSION:-2.12.0}"
 curl --fail --silent --show-error --location --retry 3 -o "$WORK/wp-cli.phar" \
-	https://raw.githubusercontent.com/wp-cli/builds/gh-pages/phar/wp-cli.phar
+	"https://github.com/wp-cli/wp-cli/releases/download/v${WP_CLI_VERSION}/wp-cli-${WP_CLI_VERSION}.phar"
 
 mysql --host=127.0.0.1 --user=root --execute="DROP DATABASE IF EXISTS $DB; CREATE DATABASE $DB"
 
