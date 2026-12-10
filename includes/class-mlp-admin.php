@@ -448,6 +448,26 @@ class MLP_Admin {
 							</fieldset>
 						</td>
 					</tr>
+					<?php
+					$plans = MLP_Source_WooCommerce::storewide_plans();
+					if ( $plans || '' !== $pr['storewide_plan'] ) :
+						?>
+					<tr class="mlp-source-product mlp-wc-row" data-modes="active_subscribers">
+						<th scope="row"><label for="mlp_storewide_plan"><?php esc_html_e( 'Storewide plan', 'mailinglist-plugin' ); ?></label></th>
+						<td>
+							<select id="mlp_storewide_plan" name="config[storewide_plan]">
+								<option value=""><?php esc_html_e( 'Any plan', 'mailinglist-plugin' ); ?></option>
+								<?php foreach ( $plans as $plan_id => $plan ) : ?>
+									<option value="<?php echo esc_attr( $plan_id ); ?>" <?php selected( $pr['storewide_plan'], $plan_id ); ?>><?php echo esc_html( $plan['label'] ); ?></option>
+								<?php endforeach; ?>
+								<?php if ( '' !== $pr['storewide_plan'] && ! isset( $plans[ $pr['storewide_plan'] ] ) ) : ?>
+									<option value="<?php echo esc_attr( $pr['storewide_plan'] ); ?>" selected><?php echo esc_html( MLP_Source_WooCommerce::storewide_plan_name( $pr['storewide_plan'] ) ); ?></option>
+								<?php endif; ?>
+							</select>
+							<p class="description"><?php esc_html_e( 'Only subscribers on this storewide plan (WooCommerce -> Settings -> Subscriptions). Plans that differ only in renewal day are told apart by each subscription\'s next payment date, so moving that date moves the subscriber to the matching plan\'s list. Products selected above that are not sold on subscription are still matched by purchasers, regardless of plan.', 'mailinglist-plugin' ); ?></p>
+						</td>
+					</tr>
+					<?php endif; ?>
 				</table>
 
 				<?php submit_button( $list ? __( 'Save and refresh list', 'mailinglist-plugin' ) : __( 'Create list', 'mailinglist-plugin' ) ); ?>

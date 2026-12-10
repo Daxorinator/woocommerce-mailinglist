@@ -73,16 +73,21 @@ class MLP_Source_WooCommerce {
 	}
 
 	/**
-	 * Whether a product or variation is a WooCommerce Subscriptions product.
+	 * Whether a product or variation is sold on subscription: a WooCommerce
+	 * Subscriptions product type, or a normal product with subscription plans
+	 * (its own or storewide ones).
 	 *
 	 * @param int $product_id Product or variation ID.
 	 * @return bool
 	 */
 	private static function is_subscription_product( $product_id ) {
+		$product = function_exists( 'wc_get_product' ) ? wc_get_product( $product_id ) : null;
+		if ( $product && class_exists( 'WCS_ATT_Product_Schemes' ) && WCS_ATT_Product_Schemes::has_subscription_schemes( $product ) ) {
+			return true;
+		}
 		if ( class_exists( 'WC_Subscriptions_Product' ) ) {
 			return (bool) WC_Subscriptions_Product::is_subscription( $product_id );
 		}
-		$product = function_exists( 'wc_get_product' ) ? wc_get_product( $product_id ) : null;
 		return $product && $product->is_type( array( 'subscription', 'variable-subscription', 'subscription_variation' ) );
 	}
 
@@ -110,6 +115,184 @@ class MLP_Source_WooCommerce {
 		return implode( ', ', array_map( array( __CLASS__, 'product_name' ), $product_ids ) );
 	}
 
+	/**
+	 * Storewide plans (WooCommerce Subscriptions -> Settings -> Subscriptions), keyed by plan ID.
+	 *
+	 * Read straight from the option WooCommerce Subscriptions keeps them in, so no
+	 * Subscriptions classes are needed.
+	 *
+	 * @return array<string, array{period: string, interval: int, sync: int|array{day: int, month: int}, label: string}>
+	 */
+	public static function storewide_plans() {
+		$raw   = get_option( 'wcsatt_subscribe_to_cart_schemes', array() );
+		$plans = array();
+		if ( ! is_array( $raw ) ) {
+			return $plans;
+		}
+		foreach ( $raw as $data ) {
+			if ( ! is_array( $data ) || ! isset( $data['id'] ) || '' === (string) $data['id'] ) {
+				continue;
+			}
+			$period   = isset( $data['subscription_period'] ) ? (string) $data['subscription_period'] : '';
+			$interval = isset( $data['subscription_period_interval'] ) ? max( 1, absint( $data['subscription_period_interval'] ) ) : 1;
+			$sync     = 0;
+			if ( isset( $data['subscription_payment_sync_date'] ) ) {
+				$raw_sync = $data['subscription_payment_sync_date'];
+				if ( is_array( $raw_sync ) ) {
+					if ( ! empty( $raw_sync['day'] ) && ! empty( $raw_sync['month'] ) ) {
+						$sync = array(
+							'day'   => absint( $raw_sync['day'] ),
+							'month' => absint( $raw_sync['month'] ),
+						);
+					}
+				} else {
+					$sync = absint( $raw_sync );
+				}
+			}
+			$plan                          = array(
+				'period'   => $period,
+				'interval' => $interval,
+				'sync'     => 'day' === $period ? 0 : $sync,
+			);
+			$plan['label']                 = self::plan_label( (string) $data['id'], $plan );
+			$plans[ (string) $data['id'] ] = $plan;
+		}
+		return $plans;
+	}
+
+	/**
+	 * Human-readable plan name, e.g. "Every week, renewing Sunday (plan 8858293a)".
+	 *
+	 * @param string $id   Plan ID.
+	 * @param array  $plan Plan from storewide_plans().
+	 * @return string
+	 */
+	private static function plan_label( $id, $plan ) {
+		global $wp_locale;
+
+		if ( function_exists( 'wcs_get_subscription_period_strings' ) && '' !== $plan['period'] ) {
+			$every = wcs_get_subscription_period_strings( $plan['interval'], $plan['period'] );
+			/* translators: %s: billing period, e.g. "week" or "2 weeks" */
+			$every = sprintf( __( 'Every %s', 'mailinglist-plugin' ), is_string( $every ) ? $every : $plan['period'] );
+		} else {
+			/* translators: 1: interval, 2: billing period */
+			$every = sprintf( __( 'Every %1$d %2$s', 'mailinglist-plugin' ), $plan['interval'], $plan['period'] );
+		}
+
+		$sync = $plan['sync'];
+		$on   = '';
+		if ( 'week' === $plan['period'] && is_int( $sync ) && $sync >= 1 && $sync <= 7 ) {
+			$on = $wp_locale ? $wp_locale->get_weekday( $sync % 7 ) : gmdate( 'l', strtotime( 'Sunday +' . $sync . ' days' ) );
+		} elseif ( 'month' === $plan['period'] && is_int( $sync ) && $sync > 0 ) {
+			/* translators: %d: day of the month */
+			$on = sprintf( __( 'day %d', 'mailinglist-plugin' ), $sync );
+		} elseif ( 'year' === $plan['period'] && is_array( $sync ) ) {
+			$on = date_i18n( 'j F', gmmktime( 0, 0, 0, $sync['month'], $sync['day'], 2001 ) );
+		}
+		if ( '' !== $on ) {
+			/* translators: 1: "Every week", 2: renewal day */
+			$every = sprintf( __( '%1$s, renewing %2$s', 'mailinglist-plugin' ), $every, $on );
+		}
+
+		/* translators: 1: plan description, 2: start of the plan ID */
+		return sprintf( __( '%1$s (plan %2$s)', 'mailinglist-plugin' ), $every, substr( $id, 0, 8 ) );
+	}
+
+	/**
+	 * Display name of a storewide plan ID, also when the plan has been deleted.
+	 *
+	 * @param string $plan_id Plan ID.
+	 * @return string
+	 */
+	public static function storewide_plan_name( $plan_id ) {
+		$plans = self::storewide_plans();
+		if ( isset( $plans[ $plan_id ] ) ) {
+			return $plans[ $plan_id ]['label'];
+		}
+		/* translators: %s: plan ID */
+		return sprintf( __( 'Plan %s (deleted)', 'mailinglist-plugin' ), $plan_id );
+	}
+
+	/**
+	 * Storewide plan ID a list is restricted to, or '' for any plan.
+	 *
+	 * @param array $config Source configuration.
+	 * @return string
+	 */
+	public static function storewide_plan_from( $config ) {
+		return isset( $config['storewide_plan'] ) ? (string) preg_replace( '/[^A-Za-z0-9_-]/', '', (string) $config['storewide_plan'] ) : '';
+	}
+
+	/**
+	 * Storewide plan a subscription is on, or null when none of its lines are on one.
+	 *
+	 * Admins move a customer between plans that differ only in their renewal day by
+	 * moving the next payment date, which leaves the lines' plan meta behind. So the
+	 * next payment date decides between plans of the same period; the lines' plan
+	 * meta (_wcsatt_scheme) is used when there is no next payment, or when it falls
+	 * on no plan's renewal day.
+	 *
+	 * @param object $subscription WC_Subscription.
+	 * @param array  $plans        From storewide_plans().
+	 * @return string|null Plan ID.
+	 */
+	public static function subscription_plan( $subscription, $plans ) {
+		$line_plans = array();
+		foreach ( (array) $subscription->get_items() as $item ) {
+			$key = (string) $item->get_meta( '_wcsatt_scheme' );
+			if ( isset( $plans[ $key ] ) ) {
+				$line_plans[] = $key;
+			}
+		}
+		if ( ! $line_plans ) {
+			return null;
+		}
+
+		$next = $subscription->get_date( 'next_payment', 'site' );
+		$time = $next ? strtotime( $next . ' UTC' ) : false;
+		if ( $time ) {
+			$matches = array();
+			foreach ( $plans as $id => $plan ) {
+				foreach ( $line_plans as $line_plan ) {
+					$family = $plans[ $line_plan ];
+					if ( $plan['period'] === $family['period'] && $plan['interval'] === $family['interval'] && self::renews_on( $plan, $time ) ) {
+						$matches[] = (string) $id;
+						break;
+					}
+				}
+			}
+			if ( $matches ) {
+				$preferred = array_values( array_intersect( $matches, $line_plans ) );
+				return $preferred ? $preferred[0] : $matches[0];
+			}
+		}
+
+		return $line_plans[0];
+	}
+
+	/**
+	 * Whether a plan's renewal day is the given date.
+	 *
+	 * @param array $plan Plan from storewide_plans().
+	 * @param int   $time Timestamp whose UTC fields are the site-local date.
+	 * @return bool
+	 */
+	private static function renews_on( $plan, $time ) {
+		$sync = $plan['sync'];
+		if ( 'week' === $plan['period'] && is_int( $sync ) && $sync > 0 ) {
+			return (int) gmdate( 'N', $time ) === $sync;
+		}
+		if ( 'month' === $plan['period'] && is_int( $sync ) && $sync > 0 ) {
+			$day  = (int) gmdate( 'j', $time );
+			$last = (int) gmdate( 't', $time );
+			return $day === $sync || ( $sync > $last && $day === $last );
+		}
+		if ( 'year' === $plan['period'] && is_array( $sync ) ) {
+			return (int) gmdate( 'n', $time ) === $sync['month'] && (int) gmdate( 'j', $time ) === $sync['day'];
+		}
+		return false;
+	}
+
 	public static function describe( $config ) {
 		$mode        = isset( $config['wc_mode'] ) ? $config['wc_mode'] : 'all_customers';
 		$product_ids = self::product_ids( $config );
@@ -120,10 +303,17 @@ class MLP_Source_WooCommerce {
 		}
 		if ( 'active_subscribers' === $mode ) {
 			if ( ! $product_ids ) {
-				return __( 'WooCommerce: subscribers to any subscription product', 'mailinglist-plugin' );
+				$text = __( 'WooCommerce: subscribers to any subscription product', 'mailinglist-plugin' );
+			} else {
+				/* translators: %s: product name(s) */
+				$text = sprintf( __( 'WooCommerce: subscribers to / purchasers of %s', 'mailinglist-plugin' ), self::product_names( $product_ids ) );
 			}
-			/* translators: %s: product name(s) */
-			return sprintf( __( 'WooCommerce: subscribers to / purchasers of %s', 'mailinglist-plugin' ), self::product_names( $product_ids ) );
+			$plan_id = self::storewide_plan_from( $config );
+			if ( '' !== $plan_id ) {
+				/* translators: 1: source description, 2: storewide plan name */
+				$text = sprintf( __( '%1$s, on storewide plan: %2$s', 'mailinglist-plugin' ), $text, self::storewide_plan_name( $plan_id ) );
+			}
+			return $text;
 		}
 		return __( 'WooCommerce: all customers', 'mailinglist-plugin' );
 	}
@@ -331,8 +521,9 @@ class MLP_Source_WooCommerce {
 			if ( ! self::subscriptions_available() ) {
 				return new WP_Error( 'mlp_no_wcs', __( 'WooCommerce Subscriptions is not active.', 'mailinglist-plugin' ) );
 			}
+			$plan_id = self::storewide_plan_from( $config );
 			foreach ( $targets as $product_id ) {
-				self::fetch_subscribers_of( $product_id, $statuses, 100, $emit );
+				self::fetch_subscribers_of( $product_id, $statuses, 100, $emit, $plan_id );
 			}
 		}
 
@@ -343,7 +534,15 @@ class MLP_Source_WooCommerce {
 		return function_exists( 'wc_get_product' ) && (bool) wc_get_product( $product_id );
 	}
 
-	private static function fetch_subscribers_of( $product_id, $statuses, $per_page, $emit ) {
+	/**
+	 * @param int      $product_id Product / variation ID, or 0 for any.
+	 * @param string[] $statuses   Subscription statuses.
+	 * @param int      $per_page   Page size.
+	 * @param callable $emit       Emit callback.
+	 * @param string   $plan_id    Only subscriptions on this storewide plan; '' for any.
+	 */
+	private static function fetch_subscribers_of( $product_id, $statuses, $per_page, $emit, $plan_id = '' ) {
+		$plans = '' === $plan_id ? array() : self::storewide_plans();
 		foreach ( $statuses as $status ) {
 			$offset = 0;
 			do {
@@ -360,9 +559,14 @@ class MLP_Source_WooCommerce {
 
 				$subscriptions = (array) wcs_get_subscriptions( $args );
 				foreach ( $subscriptions as $subscription ) {
-					if ( is_object( $subscription ) && $subscription->has_status( $status ) ) {
-						self::emit_order( $subscription, $emit, 'subscription:' . $subscription->get_id() );
+					if ( ! is_object( $subscription ) || ! $subscription->has_status( $status ) ) {
+						continue;
 					}
+					// A deleted plan matches nobody, rather than everybody.
+					if ( '' !== $plan_id && ( ! isset( $plans[ $plan_id ] ) || self::subscription_plan( $subscription, $plans ) !== $plan_id ) ) {
+						continue;
+					}
+					self::emit_order( $subscription, $emit, 'subscription:' . $subscription->get_id() );
 				}
 				$offset += $per_page;
 				$fetched = count( $subscriptions );

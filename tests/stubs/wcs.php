@@ -3,7 +3,8 @@
  * Minimal stand-in for WooCommerce Subscriptions' wcs_get_subscriptions().
  *
  * Tests fill $GLOBALS['mlp_test_subscriptions'] with rows of
- * array( 'status' => 'active', 'product_id' => 1, 'variation_id' => 0, 'order' => WC_Order ).
+ * array( 'status' => 'active', 'product_id' => 1, 'variation_id' => 0, 'order' => WC_Order ),
+ * plus an optional 'next_payment' date ('Y-m-d H:i:s', site time).
  */
 
 if ( ! class_exists( 'WC_Subscriptions_Product' ) ) {
@@ -24,6 +25,19 @@ if ( ! class_exists( 'WC_Subscriptions_Product' ) ) {
 	}
 }
 
+if ( ! class_exists( 'WCS_ATT_Product_Schemes' ) ) {
+	/**
+	 * Normal products with subscription plans are the IDs listed in $GLOBALS['mlp_test_plan_products'].
+	 */
+	class WCS_ATT_Product_Schemes {
+
+		public static function has_subscription_schemes( $product, $context = 'any' ) {
+			$ids = isset( $GLOBALS['mlp_test_plan_products'] ) ? $GLOBALS['mlp_test_plan_products'] : array();
+			return in_array( $product->get_id(), $ids, true );
+		}
+	}
+}
+
 if ( ! class_exists( 'MLP_Stub_Subscription' ) ) {
 	/**
 	 * A subscription that reads its contact details from a plain order.
@@ -39,6 +53,17 @@ if ( ! class_exists( 'MLP_Stub_Subscription' ) ) {
 
 		public function has_status( $status ) {
 			return in_array( $this->row['status'], (array) $status, true );
+		}
+
+		/**
+		 * Only next_payment is stubbed, from the row's 'next_payment' ('Y-m-d H:i:s', site time).
+		 *
+		 * @param string $type     Date type.
+		 * @param string $timezone 'site' or 'gmt'.
+		 * @return string|int
+		 */
+		public function get_date( $type, $timezone = 'gmt' ) {
+			return 'next_payment' === $type && ! empty( $this->row['next_payment'] ) ? $this->row['next_payment'] : 0;
 		}
 
 		public function __call( $method, $args ) {

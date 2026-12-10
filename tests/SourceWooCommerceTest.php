@@ -217,4 +217,162 @@ class SourceWooCommerceTest extends MLP_TestCase {
 
 		$this->assertSame( 'bob@example.com', $this->emails( $list_id ) );
 	}
+
+	/**
+	 * Tags every line of an order (standing in for a subscription) with a storewide plan.
+	 *
+	 * @param WC_Order $order   Order.
+	 * @param string   $plan_id Plan ID.
+	 * @return WC_Order
+	 */
+	private function put_on_plan( $order, $plan_id ) {
+		foreach ( $order->get_items() as $item ) {
+			$item->update_meta_data( '_wcsatt_scheme', $plan_id );
+			$item->save();
+		}
+		return wc_get_order( $order->get_id() );
+	}
+
+	private function set_weekly_plans() {
+		update_option(
+			'wcsatt_subscribe_to_cart_schemes',
+			array(
+				array(
+					'id'                             => 'sun-plan',
+					'subscription_period'            => 'week',
+					'subscription_period_interval'   => 1,
+					'subscription_payment_sync_date' => 7,
+				),
+				array(
+					'id'                             => 'wed-plan',
+					'subscription_period'            => 'week',
+					'subscription_period_interval'   => 1,
+					'subscription_payment_sync_date' => 3,
+				),
+			)
+		);
+	}
+
+	public function test_subscribers_by_storewide_plan_follow_the_next_payment_day() {
+		$this->set_weekly_plans();
+		$product = $this->make_simple_product( 'Milk' );
+
+		// 2026-12-13 is a Sunday, 2026-12-16 a Wednesday.
+		$alice = $this->put_on_plan( $this->make_order( 'alice@example.com', 'Alice', $product, 'completed' ), 'sun-plan' );
+		$bob   = $this->put_on_plan( $this->make_order( 'bob@example.com', 'Bob', $product, 'completed' ), 'sun-plan' );
+		$carol = $this->put_on_plan( $this->make_order( 'carol@example.com', 'Carol', $product, 'completed' ), 'wed-plan' );
+		$dave  = $this->make_order( 'dave@example.com', 'Dave', $product, 'completed' );
+		$erin  = $this->put_on_plan( $this->make_order( 'erin@example.com', 'Erin', $product, 'completed' ), 'sun-plan' );
+
+		// A normal product sold on storewide plans, not a subscription product type.
+		$GLOBALS['mlp_test_plan_products'] = array( $product->get_id() );
+		$GLOBALS['mlp_test_subscriptions'] = array(
+			// On the Sunday plan and renewing Sunday.
+			array(
+				'status'       => 'active',
+				'product_id'   => $product->get_id(),
+				'variation_id' => 0,
+				'order'        => $alice,
+				'next_payment' => '2026-12-13 03:00:00',
+			),
+			// Signed up on Sunday; an admin moved the next payment to Wednesday.
+			array(
+				'status'       => 'active',
+				'product_id'   => $product->get_id(),
+				'variation_id' => 0,
+				'order'        => $bob,
+				'next_payment' => '2026-12-16 03:00:00',
+			),
+			// No next payment: the line's plan decides.
+			array(
+				'status'       => 'pending-cancel',
+				'product_id'   => $product->get_id(),
+				'variation_id' => 0,
+				'order'        => $carol,
+			),
+			// Renews Sunday but is not on a storewide plan.
+			array(
+				'status'       => 'active',
+				'product_id'   => $product->get_id(),
+				'variation_id' => 0,
+				'order'        => $dave,
+				'next_payment' => '2026-12-13 03:00:00',
+			),
+			// Renewal day on neither plan: the line's plan decides.
+			array(
+				'status'       => 'active',
+				'product_id'   => $product->get_id(),
+				'variation_id' => 0,
+				'order'        => $erin,
+				'next_payment' => '2026-12-15 03:00:00',
+			),
+		);
+
+		$statuses = array( 'active', 'pending-cancel' );
+		$sunday   = $this->make_product_list(
+			array(
+				'wc_mode'               => 'active_subscribers',
+				'product_ids'           => array( $product->get_id() ),
+				'subscription_statuses' => $statuses,
+				'storewide_plan'        => 'sun-plan',
+			)
+		);
+		$wednesday = $this->make_product_list(
+			array(
+				'wc_mode'               => 'active_subscribers',
+				'subscription_statuses' => $statuses,
+				'storewide_plan'        => 'wed-plan',
+			)
+		);
+		$any       = $this->make_product_list(
+			array(
+				'wc_mode'               => 'active_subscribers',
+				'subscription_statuses' => $statuses,
+			)
+		);
+
+		$this->assertSame( 'alice@example.com,erin@example.com', $this->refresh( $sunday ) );
+		$this->assertSame( 'bob@example.com,carol@example.com', $this->refresh( $wednesday ) );
+		$this->assertSame( 'alice@example.com,bob@example.com,carol@example.com,dave@example.com,erin@example.com', $this->refresh( $any ) );
+
+		// A plan that has since been deleted matches nobody rather than everybody.
+		update_option( 'wcsatt_subscribe_to_cart_schemes', array() );
+		$this->assertSame( '', $this->refresh( $sunday ) );
+	}
+
+	public function test_storewide_plan_is_kept_only_for_subscriber_lists_and_named_in_the_description() {
+		$this->set_weekly_plans();
+
+		$subscribers = MLP_Lists::sanitize_config(
+			MLP_Lists::TYPE_PRODUCT,
+			array(
+				'wc_mode'        => 'active_subscribers',
+				'storewide_plan' => 'wed-plan"><script>',
+			)
+		);
+		$purchasers  = MLP_Lists::sanitize_config(
+			MLP_Lists::TYPE_PRODUCT,
+			array(
+				'wc_mode'        => 'purchased_product',
+				'storewide_plan' => 'wed-plan',
+			)
+		);
+
+		$this->assertSame( 'wed-planscript', $subscribers['storewide_plan'] );
+		$this->assertSame( '', $purchasers['storewide_plan'] );
+
+		$plans = MLP_Source_WooCommerce::storewide_plans();
+		$this->assertSame( array( 'sun-plan', 'wed-plan' ), array_keys( $plans ) );
+		$this->assertStringContainsString( 'Sunday', $plans['sun-plan']['label'] );
+		$this->assertStringContainsString( 'Wednesday', $plans['wed-plan']['label'] );
+		$this->assertStringContainsString(
+			'Wednesday',
+			MLP_Source_WooCommerce::describe(
+				array(
+					'wc_mode'        => 'active_subscribers',
+					'storewide_plan' => 'wed-plan',
+				)
+			)
+		);
+	}
 }
